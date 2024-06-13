@@ -12,14 +12,16 @@
 
 const float GEAR_RATIO{5.66666666667};
 
+const float ENCODER_OFFSET{0}; //degrees, used to match pointed position with scale on the base
+
 class TableController {
 public:
 enum tab_command {
     
     STOP,
     ROTATE_TO,
-    ROTATE
-
+    ROTATE,
+    CONSTANT_ROTATE
 };
 
 hw_timer_t *Timer0_Cfg = NULL;

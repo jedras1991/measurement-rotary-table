@@ -51,6 +51,7 @@ void TableController::loop()
 {
     stepper->setRpm(24);
     encoder.setDirection(1);
+    encoder.setOffset(ENCODER_OFFSET);
     vTaskDelay(100 / portTICK_PERIOD_MS);
     ESP_LOGD(TAG, "Delay is: %d", stepper->getDelay());
     uint64_t timer_period = stepper->getDelay();
@@ -80,14 +81,40 @@ void TableController::loop()
                 break;
             case TableController::tab_command::ROTATE_TO:
             {
+                if (tab_queue_mess.value > 360 || tab_queue_mess.value < 0)
+                    break;
                 target_pos_angular = tab_queue_mess.value;
                 direction = tab_queue_mess.dir;
                 move = true;
             }
             break;
             case TableController::tab_command::ROTATE:
-                break;
+            {
+                if (tab_queue_mess.value > 360 || tab_queue_mess.value < 0)
+                    break;
 
+                direction = tab_queue_mess.dir;
+                if (direction)
+                    target_pos_angular += tab_queue_mess.value;
+                else
+                    target_pos_angular -= tab_queue_mess.value;
+
+                if (target_pos_angular >= 0)
+                    target_pos_angular = target_pos_angular % 360;
+                else
+                    target_pos_angular = 360 + target_pos_angular % 360;
+
+                move = true;
+            }
+            break;
+            case TableController::tab_command::CONSTANT_ROTATE:
+            {
+
+                target_pos_angular = 400;
+                direction = tab_queue_mess.dir;
+                move = true;
+            }
+            break;
             default:
                 break;
             }
@@ -100,31 +127,43 @@ void TableController::loop()
 }
 
 void TableController::controlLoop()
+
 {
+    static uint8_t i = 0;
+    static bool moved = false;
+
     while (1)
     {
         auto ulNotificationValue = ulTaskNotifyTake(
             pdTRUE,
             portMAX_DELAY);
-
         if (ulNotificationValue == 1)
         {
             // /* The transmission ended as expected. */
             pos_angular = round(encoder.readAngle() * AS5600_RAW_TO_DEGREES);
-            pos_angular = pos_angular%360;
-            if (pos_angular != target_pos_angular && move)
+            pos_angular = pos_angular % 360;
+
+            if (pos_angular == target_pos_angular && move && moved)
+            {
+                move = false;
+                moved = false;
+                i = 0;
+            }
+            if (move)
             {
 
                 if (direction)
                     stepper->stepCW();
                 else
                     stepper->stepCCW();
-            }
-            else{
-
-                move  = false;
+                i++;
             }
 
+            if (moved == false && i > 200)
+            {
+                moved = true;
+                i = 0;
+            }
             //  auto t1 = micros();
 
             // pos_angular = round(encoder.readAngle() * AS5600_RAW_TO_DEGREES);

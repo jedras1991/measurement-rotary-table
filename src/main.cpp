@@ -6,7 +6,7 @@
 #include <ESPRandom.h>
 #include "table_controller.hpp"
 #include "BluetoothSerial.h"
-
+#include "jsonrpc_controller.hpp"
 
 #if CONFIG_FREERTOS_UNICORE
 static const BaseType_t app_cpu = 0;
@@ -16,12 +16,8 @@ static const BaseType_t app_cpu = 1;
 
 static const char *TAG = "Main";
 
-
-
-
 const uint16_t PIN_SDA{21};
 const uint16_t PIN_SCL{22};
-
 
 const uint16_t IN1{26};
 const uint16_t IN2{27};
@@ -30,9 +26,7 @@ const uint16_t IN4{12};
 
 TableController table;
 
-
-
-#define BTSERIAL;
+#define BTSERIAL ;
 
 #ifdef BTSERIAL
 BluetoothSerial Remote;
@@ -40,40 +34,236 @@ BluetoothSerial Remote;
 HardwareSerial Remote = Serial;
 #endif
 
+#define myPrint(x) \
+  Remote.print(x); \
+  Serial.print(x);
 
+#define myPrintln(x) \
+  Remote.println(x); \
+  Serial.println(x);
 
-#define myPrint(x) Remote.print(x); Serial.print(x);
-
-#define myPrintln(x) Remote.println(x); Serial.println(x);
-
+void parseJson(DeserializationError error, JsonDocument &doc);
 
 std::string command;
-
 
 Preferences flash;
 
 String uuidS;
 
-void sendHeartBeat(void *parameter)
+JsonRpcServer rpc;
+
+JsonRpcServer::ResponseObject rotateCb(JsonRpcServer::RequestObject req)
 {
- 
-  ESP_LOGI(TAG, "Send running on core:  %i with priority: %i", xPortGetCoreID(),uxTaskPriorityGet(NULL));
+  JsonRpcServer::ResponseObject obj;
+  obj.id = req.id;
 
-  JsonDocument doc;
-  while (1)
+  obj.jsonrpc = JsonRpcServer::jsonrpc_ver;
+  bool dirB = false;
+
+  if (!req.params.containsKey("Dir"))
   {
-    doc["Heartbeat"]["device"] = "Rotary Table";
 
-    doc["Heartbeat"]["pos"] = table.pos_angular;
-
-
-    String hb;
-    serializeJson(doc, hb);
-    hb.concat("\r\n");
-    // Remote.print(hb);
-   myPrint(hb);
-    vTaskDelay(100 / portTICK_PERIOD_MS);
+    obj.success = false;
+    obj.error.setCode(JsonRpcServer::err_codes::INVALID_PARAMS);
+    obj.error.data = "Direction not found!";
+    return obj;
   }
+  const char *dir = req.params["Dir"];
+
+  if (!strcmp(dir, "CW"))
+  {
+    dirB = false;
+  }
+  else if (!strcmp(dir, "CCW"))
+  {
+
+    dirB = true;
+  }
+  else
+  {
+
+    obj.success = false;
+    obj.error.setCode(JsonRpcServer::err_codes::INVALID_PARAMS);
+    obj.error.data = "Direction not valid!";
+    return obj;
+  }
+
+  if (!req.params.containsKey("Val"))
+  {
+
+    obj.success = false;
+    obj.error.setCode(JsonRpcServer::err_codes::INVALID_PARAMS);
+    obj.error.data = "Value not found!";
+    return obj;
+  }
+
+  int pos = req.params["Val"];
+
+  if (pos > 360 || pos < 0)
+  {
+
+    obj.success = false;
+    obj.error.setCode(JsonRpcServer::err_codes::INVALID_PARAMS);
+    obj.error.data = "Value out of range!";
+    return obj;
+  }
+
+  ESP_LOGI(TAG, "Received Rotate command with value: %i", pos);
+  struct TableController::tab_queue_message mess = {
+      .command = TableController::tab_command::ROTATE,
+      .value = pos,
+      .dir = dirB};
+
+  xQueueSend(table.tab_command_queue, &mess, 1000 / portTICK_PERIOD_MS);
+  obj.result = "Rotate OK";
+  obj.success = true;
+  return obj;
+}
+
+JsonRpcServer::ResponseObject rotateToCb(JsonRpcServer::RequestObject req)
+{
+  JsonRpcServer::ResponseObject obj;
+  obj.id = req.id;
+
+  obj.jsonrpc = JsonRpcServer::jsonrpc_ver;
+  bool dirB = false;
+
+  if (!req.params.containsKey("Dir"))
+  {
+
+    obj.success = false;
+    obj.error.setCode(JsonRpcServer::err_codes::INVALID_PARAMS);
+    obj.error.data = "Direction not found!";
+    return obj;
+  }
+  const char *dir = req.params["Dir"];
+
+  if (!strcmp(dir, "CW"))
+  {
+    dirB = false;
+  }
+  else if (!strcmp(dir, "CCW"))
+  {
+
+    dirB = true;
+  }
+  else
+  {
+
+    obj.success = false;
+    obj.error.setCode(JsonRpcServer::err_codes::INVALID_PARAMS);
+    obj.error.data = "Direction not valid!";
+    return obj;
+  }
+
+  if (!req.params.containsKey("Pos"))
+  {
+
+    obj.success = false;
+    obj.error.setCode(JsonRpcServer::err_codes::INVALID_PARAMS);
+    obj.error.data = "Position not found!";
+    return obj;
+  }
+  int pos = req.params["Pos"];
+
+  if (pos > 360 || pos < 0)
+  {
+
+    obj.success = false;
+    obj.error.setCode(JsonRpcServer::err_codes::INVALID_PARAMS);
+    obj.error.data = "Position out of range!";
+    return obj;
+  }
+  ESP_LOGI(TAG, "Received Rotate command with value: %i", pos);
+  struct TableController::tab_queue_message mess = {
+      .command = TableController::tab_command::ROTATE_TO,
+      .value = pos,
+      .dir = dirB};
+
+  xQueueSend(table.tab_command_queue, &mess, 1000 / portTICK_PERIOD_MS);
+  obj.result = "RotateTo OK";
+  obj.success = true;
+  return obj;
+}
+
+JsonRpcServer::ResponseObject stopCb(JsonRpcServer::RequestObject req)
+{
+  JsonRpcServer::ResponseObject obj;
+  obj.id = req.id;
+  obj.result = "Stop OK";
+  obj.success = true;
+  obj.jsonrpc = JsonRpcServer::jsonrpc_ver;
+
+  ESP_LOGI(TAG, "Received Stop command");
+  struct TableController::tab_queue_message mess = {
+      .command = TableController::tab_command::STOP,
+  };
+
+  xQueueSend(table.tab_command_queue, &mess, 1000 / portTICK_PERIOD_MS);
+
+  return obj;
+}
+
+JsonRpcServer::ResponseObject constRotCb(JsonRpcServer::RequestObject req)
+{
+  JsonRpcServer::ResponseObject obj;
+  obj.id = req.id;
+
+  obj.jsonrpc = JsonRpcServer::jsonrpc_ver;
+  bool dirB = false;
+
+  if (!req.params.containsKey("Dir"))
+  {
+
+    obj.success = false;
+    obj.error.setCode(JsonRpcServer::err_codes::INVALID_PARAMS);
+    obj.error.data = "Direction not found!";
+    return obj;
+  }
+
+  const char *dir = req.params["Dir"];
+
+  if (!strcmp(dir, "CW"))
+  {
+    dirB = false;
+  }
+  else if (!strcmp(dir, "CCW"))
+  {
+
+    dirB = true;
+  }
+  else
+  {
+
+    obj.success = false;
+    obj.error.setCode(JsonRpcServer::err_codes::INVALID_PARAMS);
+    obj.error.data = "Direction not valid!";
+    return obj;
+  }
+
+  ESP_LOGI(TAG, "Received ConstantRot command");
+  struct TableController::tab_queue_message mess = {
+      .command = TableController::tab_command::CONSTANT_ROTATE,
+
+      .dir = dirB};
+
+  xQueueSend(table.tab_command_queue, &mess, 1000 / portTICK_PERIOD_MS);
+  obj.result = "ConstantRot OK";
+  obj.success = true;
+  return obj;
+}
+
+JsonRpcServer::ResponseObject getPosCb(JsonRpcServer::RequestObject req)
+{
+  JsonRpcServer::ResponseObject obj;
+  obj.id = req.id;
+  obj.result = std::to_string(table.pos_angular);
+  obj.success = true;
+  obj.jsonrpc = JsonRpcServer::jsonrpc_ver;
+
+  ESP_LOGI(TAG, "Received GetPos command");
+
+  return obj;
 }
 
 void receiveCommands(void *parameter)
@@ -82,89 +272,10 @@ void receiveCommands(void *parameter)
 
   while ((1))
   {
-    JsonDocument doc;
 
-    DeserializationError error = deserializeJson(doc, Remote);
-    // Remote.println("TEST");
-    // ESP_LOGE(TAG, "test_esp_log");
-
-    if (error)
-    {
-      ESP_LOGE(TAG, "deserializeJson() failed: %s", error.c_str());
-    }
-    else
-    {
-      String resp;
-      bool dirB  = false;
-      if (doc.containsKey("Dir"))
-  {
-
-     const char* dir = doc["Dir"];
-       
-        if( !strcmp(dir,"CW")){
-          dirB = false;
-
-
-        }
-        else if(!strcmp(dir,"CCW")){
-
-          dirB = true;
-
-
-        }
-
-  }
-
-      if (doc.containsKey("Rotate"))
-      {
-        int pos = doc["Rotate"];
-        
-        ESP_LOGI(TAG, "Received Rotate command with value: %i", pos);
-       struct TableController::tab_queue_message mess = {
-            .command =TableController::tab_command::ROTATE ,
-            .value = pos,
-            .dir = dirB
-            };
-
-          xQueueSend(table.tab_command_queue, &mess, 1000 / portTICK_PERIOD_MS);
-
-      resp = "Rotating";
-      }
-      else if (doc.containsKey("RotateTo"))
-      {
-         int val = doc["RotateTo"];
-        ESP_LOGI(TAG, "Received RotateTo command with value: %i", val);
-      struct  TableController::tab_queue_message mess = {
-            .command = TableController::tab_command::ROTATE_TO,
-            .value = val,
-               .dir = dirB
-            };
-  
-        xQueueSend(table.tab_command_queue, &mess, 1000 / portTICK_PERIOD_MS);
- 
-      resp = "Rotating to";
-
-      }
-       else if (doc.containsKey("Stop"))
-      {
-        ESP_LOGI(TAG, "Received Stop command");
-      struct  TableController::tab_queue_message mess = {
-            .command = TableController::tab_command::STOP,
-            };
-   
-        xQueueSend(table.tab_command_queue, &mess, 1000 / portTICK_PERIOD_MS);
-   
-      resp = "Stopping";
-
-      }
-    
-    resp.concat("\r\n");
-
-    myPrint(resp);
-
-    }
-        vTaskDelay(1 / portTICK_PERIOD_MS);
-
+    if (Remote.available())
+      rpc.processRequest(Remote);
+    vTaskDelay(1 / portTICK_PERIOD_MS);
   }
 }
 
@@ -174,98 +285,31 @@ void receiveCommands2(void *parameter)
 
   while ((1))
   {
-    JsonDocument doc;
 
-    DeserializationError error = deserializeJson(doc, Serial);
-    // Remote.println("TEST");
-    // ESP_LOGE(TAG, "test_esp_log");
+    if (Serial.available())
+      rpc.processRequest(Serial);
 
-    if (error)
-    {
-      ESP_LOGE(TAG, "deserializeJson() failed: %s", error.c_str());
-    }
-    else
-    {
-      String resp;
-      bool dirB  = false;
-      if (doc.containsKey("Dir"))
-  {
-
-     const char* dir = doc["Dir"];
-       
-        if( !strcmp(dir,"CW")){
-          dirB = false;
-
-
-        }
-        else if(!strcmp(dir,"CCW")){
-
-          dirB = true;
-
-
-        }
-
-  }
-
-      if (doc.containsKey("Rotate"))
-      {
-        int pos = doc["Rotate"];
-        
-        ESP_LOGI(TAG, "Received Rotate command with value: %i", pos);
-       struct TableController::tab_queue_message mess = {
-            .command =TableController::tab_command::ROTATE ,
-            .value = pos,
-            .dir = dirB
-            };
-
-          xQueueSend(table.tab_command_queue, &mess, 1000 / portTICK_PERIOD_MS);
-
-      resp = "Rotating";
-      }
-      else if (doc.containsKey("RotateTo"))
-      {
-         int val = doc["RotateTo"];
-        ESP_LOGI(TAG, "Received RotateTo command with value: %i", val);
-      struct  TableController::tab_queue_message mess = {
-            .command = TableController::tab_command::ROTATE_TO,
-            .value = val,
-               .dir = dirB
-            };
-  
-        xQueueSend(table.tab_command_queue, &mess, 1000 / portTICK_PERIOD_MS);
- 
-      resp = "Rotating to";
-
-      }
-       else if (doc.containsKey("Stop"))
-      {
-        ESP_LOGI(TAG, "Received Stop command");
-      struct  TableController::tab_queue_message mess = {
-            .command = TableController::tab_command::STOP,
-            };
-   
-        xQueueSend(table.tab_command_queue, &mess, 1000 / portTICK_PERIOD_MS);
-   
-      resp = "Stopping";
-
-      }
-    
-    resp.concat("\r\n");
-
-    myPrint(resp);
-
-    }
-        vTaskDelay(1 / portTICK_PERIOD_MS);
-
+    vTaskDelay(1 / portTICK_PERIOD_MS);
   }
 }
 
+void my_send(String str)
+{
 
-
+  myPrint(str);
+}
 
 void setup()
 {
   // put your setup code here, to run once:
+
+  rpc.setSendFun(my_send);
+  rpc.registerProcedure("Rotate", rotateCb);
+  rpc.registerProcedure("RotateTo", rotateToCb);
+  rpc.registerProcedure("Stop", stopCb);
+  rpc.registerProcedure("ConstantRot", constRotCb);
+  rpc.registerProcedure("GetPos", getPosCb);
+
   Serial.begin(115200);
 
   flash.begin("UUID", false);
@@ -281,31 +325,26 @@ void setup()
   }
 
   flash.end();
-delay(1000);
+  delay(1000);
 #ifdef BTSERIAL
 
- Remote.begin("Rotary Table");
+  Remote.begin("Rotary Table 0");
 #else
   Remote.begin(115200);
 
 #endif
-delay(1000);
-
-
-
+  delay(1000);
 
   Remote.print("UUID is:");
   Remote.println(uuidS);
 
-
-  ESP_LOGI(TAG, "Setup and loop running on core:  %i with priority: %i", xPortGetCoreID(),uxTaskPriorityGet(NULL));
+  ESP_LOGI(TAG, "Setup and loop running on core:  %i with priority: %i", xPortGetCoreID(), uxTaskPriorityGet(NULL));
 
   table.begin(IN1, IN2, IN3, IN4, SDA, SCL);
 
-  xTaskCreatePinnedToCore(sendHeartBeat, "sendHeartbeat", 2048, NULL, 3, NULL, app_cpu);
-  xTaskCreatePinnedToCore(receiveCommands, "receiveCommands", 2048, NULL, 2, NULL, app_cpu);
-  xTaskCreatePinnedToCore(receiveCommands2, "receiveCommands2", 2048, NULL, 2, NULL, app_cpu);
-
+  // xTaskCreatePinnedToCore(sendHeartBeat, "sendHeartbeat", 2048, NULL, 3, NULL, app_cpu);
+  xTaskCreatePinnedToCore(receiveCommands, "receiveCommands", 2048 * 3, NULL, 2, NULL, app_cpu);
+  xTaskCreatePinnedToCore(receiveCommands2, "receiveCommands2", 2048 * 3, NULL, 2, NULL, app_cpu);
 }
 
 void loop()
